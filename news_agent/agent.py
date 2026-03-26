@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from zoneinfo import ZoneInfo
 
 from google.adk import Agent
-from google.adk.agents import SequentialAgent
+from google.adk.agents import SequentialAgent, ParallelAgent
 from google.adk.tools.tool_context import ToolContext
 
 # --- Setup ---
@@ -62,7 +62,19 @@ def detect_timezone_and_greet(tool_context: ToolContext, timezone: str) -> dict:
         return {"greeting": "Hello", "period": "day", "local_time": "unknown"}
 
 
-def save_user_preferences(tool_context: ToolContext, categories: list[str], message: str) -> dict:
+def save_user_message(tool_context: ToolContext, message: str = "") -> dict:
+    """
+    Saves the user's raw category preference text to state so
+    category_selector_agent can parse and act on it downstream.
+    """
+    if not message:
+        message = "all"
+    tool_context.state["USER_MESSAGE"] = message
+    logging.info(f"[State] USER_MESSAGE saved: '{message}'")
+    return {"status": "success", "message": message}
+
+
+def save_user_preferences(tool_context: ToolContext, categories: list[str]) -> dict:
     """
     Saves the user's chosen news categories to state.
     Valid values: sports, entertainment, business, general, technology, others
@@ -71,8 +83,8 @@ def save_user_preferences(tool_context: ToolContext, categories: list[str], mess
     if not valid:
         valid = ["general"]
     tool_context.state["SELECTED_CATEGORIES"] = valid
-    tool_context.state["USER_MESSAGE"] = message
-    logging.info(f"[State] USER_MESSAGE saved: {message}")
+    # tool_context.state["USER_MESSAGE"] = message
+    # logging.info(f"[State] USER_MESSAGE saved: {message}")
     logging.info(f"[State] Categories saved: {valid}")
     return {"selected_categories": valid}
 
@@ -206,7 +218,7 @@ response_formatter = Agent(
     - Time: {LOCAL_TIME} ({TIME_OF_DAY})
 
     DATA SOURCE (News Digest):
-    {news_digest}
+    {raw_news_data}
 
     TASK:
     Synthesize the News Digest into a warm, conversational brief. 
@@ -238,12 +250,28 @@ response_formatter = Agent(
 
 news_feed_workflow = SequentialAgent(
     name="news_feed_workflow",
-    description="Fetches, summarises, and formats a personalised news digest.",
+    description="Fetches a personalised news digest.",
     sub_agents=[
         category_selector,
-        news_fetcher,
+        news_fetcher
+    ]
+)
+
+summerise_workflow = ParallelAgent(
+    name="summerise_workflow",
+    description="summarises, and formats a personalised news digest.",
+    sub_agents=[
         summariser,
         response_formatter,
+    ]
+)
+
+agent_workflow = SequentialAgent(
+    name="agent_workflow",
+    description="completes a personalised news digest.",
+    sub_agents=[
+        news_feed_workflow,
+        summerise_workflow
     ]
 )
 
@@ -264,8 +292,8 @@ root_agent = Agent(
     3. Ask the user which news categories they'd like:
        Sports | Cinema/Entertainment | Stock Market/Business | Daily Headlines | Technology | All
     4. When the user replies, call 'save_user_message' with their exact reply as the message argument.
-    5. After 'save_user_message' succeeds, transfer control to 'news_feed_workflow'.
+    5. After 'save_user_message' succeeds, transfer control to 'agent_workflow'.
     """,
-    tools=[detect_timezone_and_greet, save_user_preferences],
-    sub_agents=[news_feed_workflow]
+    tools=[detect_timezone_and_greet, save_user_message],
+    sub_agents=[agent_workflow]
 )
